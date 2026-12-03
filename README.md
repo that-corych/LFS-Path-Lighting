@@ -1,52 +1,54 @@
 # LFS Path Lighting
 
-Мод освещения для **Live for Speed 0.8C42, Windows, Direct3D 11**. Он передаёт геометрию текущего кадра из 32-битной игры в 64-битный DXR-рендерер. Солнечные тени, непрямой свет и отражения рассчитываются во время заезда. NVIDIA DLSS Ray Reconstruction восстанавливает изображение перед штатной тональной коррекцией LFS. Для генерации промежуточных кадров можно подключить HSF.
+LFS Path Lighting adds real-time ray-traced sunlight, indirect lighting and reflections to **Live for Speed 0.8C42 on Windows**. A ReShade add-on captures geometry from the 32-bit Direct3D 11 game and sends it to a 64-bit DXR renderer. NVIDIA DLSS Ray Reconstruction processes the result before LFS applies its own tone mapping. Optional DLSS Frame Generation is available through HSF.
 
-[Скачать сборку для Windows](https://github.com/that-corych/LFS-Path-Lighting/releases/latest)
+[Download the Windows build](https://github.com/that-corych/LFS-Path-Lighting/releases/latest)
 
-## Установка
+## Installation
 
-1. Закрой LFS. Установи в папку с `LFS.exe` **ReShade 6.8.0 с полной поддержкой add-ons** для DirectX 10/11/12. [Официальный сайт ReShade](https://reshade.me/)
-2. Скачай и распакуй **Windows ZIP** со страницы релиза. Открой PowerShell в распакованной папке. Для трассировки, реконструкции и генерации кадров выполни команду ниже, подставив путь к своей установке.
+1. Close LFS. Run the **ReShade 6.8.0 installer with full add-on support**, select `LFS.exe` and choose DirectX 10/11/12. [ReShade downloads](https://reshade.me/)
+2. Download the **Windows ZIP** from the release page and extract it. If Windows has blocked the downloaded archive, open its Properties and select **Unblock** before extracting. Open PowerShell in the extracted folder and run the installer with the path to your copy of LFS.
 
    ```powershell
    .\Install.ps1 -GameDirectory 'C:\LFS' -FrameGeneration
    ```
 
-   Для установки только трассировки и реконструкции опусти `-FrameGeneration`. Установщик проверяет версию игры, загружает модели NVIDIA из зафиксированной версии SDK и сверяет SHA-256. Опция генерации скачивает HSF и iMMERSE LaunchPad из репозиториев их авторов. Понадобится интернет. Если Windows пометила ZIP как загруженный из интернета, перед распаковкой можно снять блокировку в свойствах файла.
+   Omit `-FrameGeneration` to install just path lighting and reconstruction. The installer checks the game version and downloads the NVIDIA runtime models from a pinned SDK revision. With frame generation enabled, it also downloads HSF and iMMERSE LaunchPad from their authors’ repositories. The downloads require an internet connection and are verified against SHA-256 checksums.
 
-3. Запусти одиночный заезд на Blackwood. Для генератора кадров используй оконный или безрамочный режим и оставь окно игры активным.
+3. Start a single-player race at Blackwood. For frame generation, use windowed or borderless mode and keep the game window in focus.
 
-## Управление
+## In-game controls
 
-| Где | Что меняет |
+| Control | Function |
 |---|---|
-| **Home → LFS Path Lighting → DLSS quality** | Ultra Performance, Performance, Balanced, Quality и Native (DLAA). В меню показаны входное и выходное разрешения. Выбор сохраняется в `LfsPathNGX/settings.ini`. |
-| **Home → HSF → FRAME GEN / MULTIPLIER** | Включение генерации и выбор поддерживаемого множителя от 2× до 6×. Первоначальное значение установщика — 2×. |
-| **F8** | Включение и выключение освещения DXR. |
+| **Home → LFS Path Lighting → DLSS quality** | Choose Ultra Performance, Performance, Balanced, Quality or Native (DLAA). The menu shows the render and output resolutions and saves your choice in `LfsPathNGX/settings.ini`. |
+| **Home → HSF → FRAME GEN / MULTIPLIER** | Toggle frame generation and choose a supported multiplier from 2× to 6×. The installer defaults to 2×. |
+| **F8** | Toggle DXR lighting during a race. |
 
-В режиме Native входное разрешение совпадает с разрешением вывода. При смене режима создаётся новая история реконструкции. Это может вызвать паузу в несколько секунд. HSF использует оптический поток LaunchPad и глубину сцены. Если выбран свой пресет ReShade, включи в нём технику **MartysMods_Launchpad**. Для диагностики полезны строки `NGX Ray Reconstruction Evaluate OK` и `secondary=` в `LfsPathLighting.log`, а также значения `real`, `shown` и `generating` в `HSF.log`.
+Native (DLAA) renders at the output resolution. Switching quality modes resets the reconstruction history and can pause the game for a few seconds. HSF uses optical flow from LaunchPad and depth from the scene. If you use a custom ReShade preset, enable **MartysMods_Launchpad** in that preset.
 
-## Что проверено
+To verify reconstruction, look for `NGX Ray Reconstruction Evaluate OK` in `LfsPathLighting.log`. The `secondary=` field reports secondary ray hits. For frame generation, check `real`, `shown` and `generating` in `HSF.log`.
 
-Одиночный заезд на Blackwood, RTX 5070, драйвер 621.40. Все пять режимов качества проверены в движении. При выводе 3440×1440 и MSAA 8× подтверждена передача разрешённой глубины в HSF. На одном участке в Native генератор выдал **58,3 кадра/с при 9,7 исходных**. Базовая частота определяет отзывчивость управления. В тяжёлых сценах и при переключении режима с долгим ожиданием GPU HSF в тестах отключал генерацию. Устойчивые 6× на протяжении всего заезда не подтверждены.
+## Blackwood test results
 
-Слева и справа ниже один участок асфальта из одного кадра. Слева прежний финальный проход возвращал зерно исходной текстуры. Справа выход Ray Reconstruction, который текущая версия передаёт тональной коррекции напрямую. Дополнительно фильтр учитывает уклон поверхности у горизонта, а рассеянный свет открытого неба рассчитывается аналитически. Проверка охватывает маршрут тестового заезда.
+All five DLSS quality modes were tested in motion during single-player races on an RTX 5070 with driver 621.40. At 3440×1440 with 8× MSAA, HSF received resolved scene depth. During one stretch in Native mode, **9.7 rendered frames per second produced 58.3 displayed frames per second**. Control response still depends on the underlying render rate. In demanding scenes and during quality changes, long GPU waits caused HSF to disable generation. The tests confirmed 6× on part of the course only.
 
-![Асфальт Blackwood в одном кадре со старым финальным проходом и на выходе Ray Reconstruction](docs/blackwood-road.jpg)
+Both panels below show the same patch of asphalt in the same frame. On the left, the old final pass reintroduced grain from the road texture. On the right, the Ray Reconstruction output shows the image the current renderer sends directly to the game's tone mapper. The lighting filter also accounts for the slope of surfaces near the horizon, and the renderer integrates diffuse light from the open sky analytically.
 
-## Как работает рендерер
+![The same Blackwood road surface with the old final pass on the left and Ray Reconstruction output on the right](docs/blackwood-road.jpg)
 
-- Add-on перехватывает распознанные непрозрачные проходы LFS. Он собирает треугольники, параметры камеры, нормали, покрытие MSAA и движение объектов. Шейдеры распознаются по файлам установленной игры.
-- DXR-рендерер строит структуры ускорения для переданных треугольников. Он трассирует тени от солнца и вторичные лучи, включая рассеянный свет и глянцевые отражения. Точки старта лучей соответствуют выбранным пикселям глубины.
-- Два процесса обмениваются геометрией и результатами через общую память и текстуры. Реконструкция работает в процессе D3D12 на том же адаптере. Небо, прозрачные материалы и интерфейс продолжают зависеть от штатных проходов игры.
-- Захват ограничен доступной геометрией текущего кадра и бюджетом **600 000 треугольников**. В строке `dropped=` видно, сколько вызовов отрисовки пропущено из-за бюджета. Передача данных и синхронизация могут заметно ограничивать исходную частоту кадров.
+## How the renderer works
 
-Проверенная конфигурация использует Windows x64, GPU с DXR 1.1 и GeForce RTX для функций NVIDIA. Испытывалась указанная сборка LFS. Множитель Frame Generation определяется возможностями видеокарты и драйвера. [HSF и требования к режимам](https://github.com/Capt-Hunter/HSF)
+- The add-on identifies opaque passes using shaders from the installed game. It captures triangles, camera parameters, normals, MSAA coverage and object motion.
+- The DXR renderer builds acceleration structures from the captured triangles. It traces sun shadows and secondary rays for diffuse lighting and glossy reflections. Ray origins correspond to the pixels selected from the depth buffer.
+- Shared memory and textures carry geometry and render results between the two processes. Reconstruction runs in the D3D12 process on the same GPU. LFS still draws the sky, transparent materials and user interface through its own rendering passes.
+- Capture uses the geometry available in the current frame, with a budget of **600,000 triangles**. The `dropped=` log field counts draw calls skipped when the budget is exhausted. Data transfer and synchronization can limit the base frame rate.
 
-## Сборка из исходников
+The tested configuration used 64-bit Windows, a GPU with DXR 1.1 support and GeForce RTX hardware for the NVIDIA features. The frame generation multipliers available in HSF depend on the GPU and driver. [HSF hardware requirements](https://github.com/Capt-Hunter/HSF)
 
-Понадобятся CMake, Visual Studio с C++ для x86 и x64, Windows SDK с `dxc.exe` и Git. Заголовки ReShade и ImGui входят в дерево проекта. Ниже команды для Developer PowerShell из корня репозитория. Добавь каталог Windows SDK с 64-битным `dxc.exe` в `PATH` или передай полный путь параметром `-DDXC`.
+## Build from source
+
+Install CMake, Git, Visual Studio with x86 and x64 C++ tools, and a Windows SDK that includes `dxc.exe`. The repository includes the ReShade and Dear ImGui headers. Run the following commands from the repository root in Developer PowerShell. Add the Windows SDK directory containing the 64-bit `dxc.exe` to `PATH`, or pass the full executable path to CMake using `-DDXC`.
 
 ```powershell
 git clone --filter=blob:none --no-checkout https://github.com/NVIDIA/DLSS.git deps/DLSS
@@ -58,8 +60,8 @@ cmake -S . -B build/x64 -A x64
 cmake --build build/x64 --config Release
 ```
 
-Результаты сборки — `build/win32/Release/LfsPathLighting.addon32` и `build/x64/Release/LfsPathRenderer.exe`. Для установки своей сборки положи оба файла рядом с копиями двух установочных скриптов из `scripts` и запусти `Install.ps1`.
+The build produces `build/win32/Release/LfsPathLighting.addon32` and `build/x64/Release/LfsPathRenderer.exe`. To install your build, place both files alongside copies of the two installer scripts from `scripts`, then run `Install.ps1`.
 
-## Благодарности и лицензии
+## Credits and licenses
 
-Код построения структур ускорения адаптирован из URTI. Уведомления авторов и условия использования приведены в [LICENSE](LICENSE) и [THIRD_PARTY.md](THIRD_PARTY.md). Проект сообщества LFS.
+LFS Path Lighting is a community project. The DXR acceleration-structure code was adapted from Skynizz’s URTI. See the [license](LICENSE) and [third-party notices](THIRD_PARTY.md) for attribution and component terms.
