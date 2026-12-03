@@ -10,6 +10,8 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: 1241d7597bcf65d89b7ed6033afbf8f304c33cef
       - name: Check out NGX build headers and x64 library
         uses: actions/checkout@v6
         with:
@@ -41,12 +43,30 @@ jobs:
       - name: Build x64 DXR renderer
         run: cmake --build build/x64 --config Release
 
+      - name: Retain the verified release binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory release-bin
+          Copy-Item build/win32/Release/LfsPathLighting.addon32,build/x64/Release/LfsPathRenderer.exe release-bin
+          git rev-parse HEAD | Set-Content -Encoding ascii release-bin/source.txt
+          Get-FileHash release-bin/LfsPathLighting.addon32,release-bin/LfsPathRenderer.exe -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_.Path))" } |
+            Set-Content -Encoding ascii release-bin/hashes.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-binaries-v0.1.2
+          path: release-bin/
+          if-no-files-found: error
+          retention-days: 7
+
   shader-fixtures:
     runs-on: ubuntu-24.04
     env:
       WGPU_BACKEND_TYPE: Vulkan
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: 1241d7597bcf65d89b7ed6033afbf8f304c33cef
       - name: Install software Vulkan and test tools
         run: |
           sudo apt-get update -q
