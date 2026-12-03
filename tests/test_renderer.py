@@ -188,20 +188,24 @@ class RendererTests(unittest.TestCase):
             [numthreads(1,1,1)] void main(uint x : SV_DispatchThreadID) {
                 corrections[x] = stabilize(float4(x+0.5, 0.5, 0, 1)).correction;
             }""")
-        size = (3, 1, 1)
+        size = (5, 1, 1)
         for slot in (0, 1, 5):
-            job.texture(slot, size, "rgba16float", pack([1, 1, 1, 1] * 3, "e"))
-        history = [v for z in (0.0625, 0.125, 0) for v in (1, 1, 1, z)]
+            job.texture(slot, size, "rgba16float", pack([1, 1, 1, 1] * 5, "e"))
+        # At pixel 3 a quarter-pixel reprojection has the right depth and
+        # zero correction. Its same-pixel history is on the wrong surface.
+        colors = (1, 1, 1, 1, -3)
+        depths = (0.0625, 0.125, 0, 0.0625, 0.3125)
+        history = [v for c, z in zip(colors, depths) for v in (c, c, c, z)]
         job.texture(2, size, "rgba16float", pack(history, "e"))
-        job.texture(3, size, "rgba32uint", pack([float_bits(0.125), 7, 0, 0] * 3, "I"))
-        job.texture(4, size, "rg32float", pack([0, 0] * 3, "f"))
-        job.constants(pack([3, 1, 1, 1], "f"))
+        job.texture(3, size, "rgba32uint", pack([float_bits(0.125), 7, 0, 0] * 5, "I"))
+        job.texture(4, size, "rg32float", pack([0, 0] * 3 + [0.1, 0, 0, 0], "f"))
+        job.constants(pack([5, 1, 1, 1], "f"))
         job.bind(24, self.device.create_sampler(mag_filter="linear", min_filter="linear"))
-        buf = self.device.create_buffer(size=48, usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC)
+        buf = self.device.create_buffer(size=5*16, usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC)
         job.bind(8, {"buffer": buf})
-        job.run((3,))
+        job.run((5,))
         pixels = list(struct.iter_unpack("<4f", self.device.queue.read_buffer(buf)))
-        for pixel, expected in zip(pixels, [0, 0.993, 0]):
+        for pixel, expected in zip(pixels, [0, 0.993, 0, 0, 0]):
             self.assertAlmostEqual(pixel[0], expected, delta=1e-5)
 
     def test_primary_ray_origins(self):

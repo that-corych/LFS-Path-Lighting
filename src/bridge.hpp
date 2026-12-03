@@ -4,7 +4,8 @@
 #include <string>
 #include <algorithm>
 namespace bridge {
-constexpr uint32_t version=6, maxVertices=1800000;
+// Surface normals in v7 already face the camera-side triangle hemisphere.
+constexpr uint32_t version=7, maxVertices=1800000;
 enum class Quality : uint32_t { UltraPerformance, Performance, Balanced, QualityMode, Native };
 struct Packet {
     uint32_t protocol, bytes, width, height, vertices, frame, completed, status;
