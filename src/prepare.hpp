@@ -1,15 +1,19 @@
 #pragma once
 constexpr const char* ngxInputs=R"(
-Texture2D<float4> hdr:register(t0),rays:register(t1),surface:register(t2),original:register(t3);
-Texture2D<uint4> guides:register(t4);Texture2D<float2> velocity:register(t5);
+Texture2D<float4> hdr:register(t0),surface:register(t2),original:register(t3);
+Texture2D<uint4> rays:register(t1),guides:register(t4);Texture2D<float2> velocity:register(t5);
 RWTexture2D<float4> color:register(u0),diffuse:register(u3),specular:register(u4),normals:register(u5);
 RWTexture2D<float> depth:register(u1),distance:register(u6); RWTexture2D<float2> motion:register(u2);
 cbuffer Phase:register(b0){uint2 phase,fullSize;float4 basis[3];float4 farReproject[3];float4 lens;}
+[numthreads(8,8,1)]void depthOnly(uint2 p:SV_DispatchThreadID){
+ uint w,h;depth.GetDimensions(w,h);
+ if(p.x<w && p.y<h)depth[p]=asfloat(guides[p].x);
+}
 [numthreads(8,8,1)]void main(uint2 p:SV_DispatchThreadID){
  uint w,h;color.GetDimensions(w,h);if(p.x>=w||p.y>=h)return;
  uint2 samplePos=nativePixel(p,fullSize,uint2(w,h),phase);float4 native=hdr.Load(int3(samplePos,0));
  float2 ndc=(samplePos+.5)/fullSize*float2(2,-2)+float2(-1,1);
- uint4 guide=guides[p];float4 albedo=surface[p],old=original[p],r=rays[p];uint packed=asuint(r.a);
+ uint4 guide=guides[p];float4 albedo=surface[p],old=original[p],r=asfloat(rays[p]);uint packed=asuint(r.a);
  float2 delta=velocity[p];float3 viewDir=float3(ndc/lens.xy,1);
  if(!guide.y){
    float3 pd=float3(dot(viewDir,farReproject[0].xyz),dot(viewDir,farReproject[1].xyz),dot(viewDir,farReproject[2].xyz));

@@ -14,6 +14,7 @@ ENTRIES = (
     ("shaders.hpp", "compositeSource", "vs", "vs", False),
     ("shaders.hpp", "compositeSource", "ps", "ps", False),
     ("prepare.hpp", "ngxInputs", "main", "cs", False),
+    ("prepare.hpp", "ngxInputs", "depthOnly", "cs", False),
     ("stability.hpp", "stabilitySource", "main", "ps", False),
 )
 

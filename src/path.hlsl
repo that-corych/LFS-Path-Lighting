@@ -1,11 +1,12 @@
 #include "surface.hlsli"
 RaytracingAccelerationStructure scene:register(t0);
-ByteAddressBuffer vertices:register(t1),surfaces:register(t2);
-RWByteAddressBuffer output:register(u0);
+ByteAddressBuffer vertices:register(t1);Texture2D<uint4> surfaces:register(t2);
+RWTexture2D<uint4> output:register(u0);
+RWByteAddressBuffer tileStats:register(u1);
 cbuffer Lighting:register(b0){
  uint W,H,frame,directOnly;float A,B,Px,Py;
  float4 sunDir,sunRGB,skyRGB,up;
- uint2 fullSize,sampleOffset;
+ uint2 fullSize,sampleOffset;uint collectStats;
 };
 float rand(inout uint s){s=s*747796405u+2891336453u;uint v=((s>>((s>>28)+4))^s)*277803737u;return ((v^(v>>22))>>8)/16777216.;}
 float3 around(float3 n,float3 v){
@@ -47,7 +48,7 @@ float3 secondary(float3 p,float3 dir,inout uint rng,inout uint anyHit,out float 
    if(p.z>.1){
      float2 uv=.5+.5*p.xy*float2(Px,-Py)/p.z;
      if(all(uv>=0)&&all(uv<1)){
-        uint2 xy=min(uint2(uv*float2(W,H)),uint2(W,H)-1);uint4 g=surfaces.Load4(16*(xy.y*W+xy.x));
+        uint2 xy=min(uint2(uv*float2(W,H)),uint2(W,H)-1);uint4 g=surfaces[xy];
         if(g.y && abs(B/(asfloat(g.x)-A)-p.z)<max(.055,p.z*.005)){float3 sampled=rgb(g.z);diffuse=sampled*sampled;local=localLight(g.w);nativeVisibility=(g.w>>24)/255.;}
      }
    }
@@ -56,9 +57,9 @@ float3 secondary(float3 p,float3 dir,inout uint rng,inout uint anyHit,out float 
  }
  return result;
 }
-[numthreads(8,8,1)]void main(uint2 xy:SV_DispatchThreadID){
- if(xy.x>=W||xy.y>=H)return;
- uint pos=16*(xy.y*W+xy.x);uint4 g=surfaces.Load4(pos);if(!g.y){output.Store4(pos,0);return;}
+uint2 shade(uint2 xy){
+ if(xy.x>=W||xy.y>=H)return 0;
+ uint4 g=surfaces[xy];if(!g.y){output[xy]=0;return 0;}
  // Depth belongs to the selected native pixel, including at a clamped odd edge.
  // Using the half-resolution cell center places rays below grazing surfaces.
  float3 p=primaryPosition(xy,fullSize,uint2(W,H),sampleOffset,asfloat(g.x),float4(A,B,Px,Py));
@@ -85,7 +86,21 @@ float3 secondary(float3 p,float3 dir,inout uint rng,inout uint anyHit,out float 
  }
  uint3 enc=round(255*saturate(log2(1+max(0,spec))/5));
  uint packed=enc.x|(enc.y<<8)|(enc.z<<16)|(hit<<24)|(uint(round(127*saturate(log2(1+specDistance)/11)))<<25);
- output.Store4(pos,uint4(asuint(min(illumination,32)),packed));
+ output[xy]=uint4(asuint(min(illumination,32)),packed);
+ return uint2(illumination.x>0,hit);
+}
+groupshared uint2 counts[64];
+[numthreads(8,8,1)]void main(uint2 xy:SV_DispatchThreadID,uint2 tile:SV_GroupID,uint lane:SV_GroupIndex){
+ uint2 hits=shade(xy);
+ if(collectStats){
+   counts[lane]=hits;
+   GroupMemoryBarrierWithGroupSync();
+   if(lane==0){
+     uint2 total=0;
+     [unroll]for(uint i=0;i<64;i++)total+=counts[i];
+     tileStats.Store2(8*(tile.y*((W+7)/8)+tile.x),total);
+   }
+ }
 }
 
 

@@ -76,7 +76,7 @@ float depthAgreement(float historyDepth, float currentDepth)
 
 // Depth is affine in native raster coordinates on a projected triangle.
 // Fractional quality scales and odd dimensions give unequal tap spacing.
-float3 filteredLighting(Texture2D<uint4> guides, Texture2D<float4> rays,
+float3 filteredLighting(Texture2D<uint4> guides, Texture2D<uint4> rays,
                         int2 p, uint2 dims, uint2 fullSize, uint2 phase,
                         uint4 center, float3 albedo, float3 falloff)
 {
@@ -109,7 +109,7 @@ float3 filteredLighting(Texture2D<uint4> guides, Texture2D<float4> rays,
         float residual = abs(asfloat(tap.x) - predicted) / max(0.0001, z);
         float weight = exp(-dot(falloff, float3(i*i+j*j, residual,
             length(float2(octCode(center.y) - octCode(tap.y)) / 2047))));
-        float4 ray = rays[q];
+        float4 ray = asfloat(rays[q]);
         uint packed = asuint(ray.a);
         float3 rgb = float3(packed & 255, (packed >> 8) & 255, (packed >> 16) & 255) / 255;
         diffuse += weight * max(0, ray.rgb);
