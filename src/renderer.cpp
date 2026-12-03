@@ -37,9 +37,9 @@ void UavBarrier(ID3D12GraphicsCommandList* list, ID3D12Resource* r)
 struct Constants {
     unsigned width,height,frame,directOnly;
     float a,b,p00,p11,sunDir[4],sunRGB[4],skyRGB[4],up[4];
-    unsigned fullWidth,fullHeight,sampleX,sampleY;
+    unsigned fullWidth,fullHeight,sampleX,sampleY,collectStats;
 };
-static_assert(sizeof(Constants)==112);
+static_assert(sizeof(Constants)==116);
 
 struct Renderer {
     ComPtr<ID3D12Device5> device;
@@ -49,7 +49,13 @@ struct Renderer {
     ComPtr<ID3D12Fence> fence;
     ComPtr<ID3D12RootSignature> rs;
     ComPtr<ID3D12PipelineState> pso;
-    ComPtr<ID3D12Resource> vb,blas,scratch,tlas,tscratch,instances,depth,material,dummy,out,scratchOutput,readback,constants;
+    ComPtr<ID3D12Resource> vb,blas,scratch,tlas,tscratch,instances,tileStats,readback,constants;
+    ComPtr<ID3D12Resource> sharedGuide,sharedHits;
+    ComPtr<ID3D12DescriptorHeap> surfaceViews;
+    size_t tileCount=0;
+    ComPtr<ID3D12QueryHeap> timestamps;
+    ComPtr<ID3D12Resource> timesReadback;
+    UINT64 frequency=0;
     HANDLE event=nullptr;
     UINT64 ticket=0;
     ~Renderer(){if(event) CloseHandle(event);}
@@ -75,40 +81,103 @@ struct Renderer {
         CHECK(list->Close());
         CHECK(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&fence)));
         event=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!event) throw std::runtime_error("Fence event");
-    D3D12_ROOT_PARAMETER params[20]{};
-    for (unsigned i=0;i<15;++i) {
-        params[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-        params[i].Descriptor.ShaderRegister = i;
+        D3D12_DESCRIPTOR_RANGE ranges[]={
+            {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,2,0,0},
+            {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,1,0,0,1}
+        };
+        D3D12_ROOT_PARAMETER params[5]{};
+        params[0].ParameterType=params[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;
+        params[1].Descriptor.ShaderRegister=1;
+        params[2].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[2].DescriptorTable={2,ranges};
+        params[3].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;
+        params[4].ParameterType=D3D12_ROOT_PARAMETER_TYPE_UAV;
+        params[4].Descriptor.ShaderRegister=1;
+        D3D12_ROOT_SIGNATURE_DESC rsd{5,params,0,nullptr,D3D12_ROOT_SIGNATURE_FLAG_NONE};
+        ComPtr<ID3DBlob> rsBlob, rsErr;
+        CHECK(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &rsBlob, &rsErr));
+
+        CHECK(device->CreateRootSignature(0, rsBlob->GetBufferPointer(), rsBlob->GetBufferSize(), IID_PPV_ARGS(&rs)));
+        D3D12_COMPUTE_PIPELINE_STATE_DESC cpd = {};
+        cpd.pRootSignature = rs.Get();
+        cpd.CS = { g_path, sizeof(g_path) };
+
+        CHECK(device->CreateComputePipelineState(&cpd, IID_PPV_ARGS(&pso)));
+
+        D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,2,D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+        CHECK(device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&surfaceViews)));
     }
-    for (unsigned i=0;i<4;++i) {
-        params[15+i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
-        params[15+i].Descriptor.ShaderRegister = i;
+    void openTraceSurfaces(const bridge::Packet& p) {
+        auto open=[&](uint32_t id,ComPtr<ID3D12Resource>& texture){
+            HANDLE handle=reinterpret_cast<HANDLE>(uintptr_t(id));
+            HRESULT hr=device->OpenSharedHandle(handle,IID_PPV_ARGS(&texture));
+            CloseHandle(handle);
+            CHECK(hr);
+            auto desc=texture->GetDesc();
+            if(desc.Dimension!=D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.Width!=p.width ||
+               desc.Height!=p.height || desc.Format!=DXGI_FORMAT_R32G32B32A32_UINT)
+                throw std::runtime_error("DXR surface layout");
+        };
+        open(p.sharedGuide,sharedGuide);
+        open(p.sharedHits,sharedHits);
+        auto slot=surfaceViews->GetCPUDescriptorHandleForHeapStart();
+        device->CreateShaderResourceView(sharedGuide.Get(),nullptr,slot);
+        slot.ptr+=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        device->CreateUnorderedAccessView(sharedHits.Get(),nullptr,nullptr,slot);
+        tileCount=size_t((p.width+7)/8)*((p.height+7)/8);
+        grow(tileStats,tileCount*8,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,true);
+        grow(readback,tileCount*8,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
     }
-    params[19].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-    D3D12_ROOT_SIGNATURE_DESC rsd{20,params,0,nullptr,D3D12_ROOT_SIGNATURE_FLAG_NONE};
-    ComPtr<ID3DBlob> rsBlob, rsErr;
-    CHECK(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &rsBlob, &rsErr));
 
-    CHECK(device->CreateRootSignature(0, rsBlob->GetBufferPointer(), rsBlob->GetBufferSize(), IID_PPV_ARGS(&rs)));
-    D3D12_COMPUTE_PIPELINE_STATE_DESC cpd = {};
-    cpd.pRootSignature = rs.Get();
-    cpd.CS = { g_path, sizeof(g_path) };
-
-    CHECK(device->CreateComputePipelineState(&cpd, IID_PPV_ARGS(&pso)));
-
-
-
-        std::array<unsigned char,4096> zeros{};upload(dummy,zeros.data(),zeros.size());
-        grow(scratchOutput,4096,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,true);
+    void setupTimers(){
+        D3D12_QUERY_HEAP_DESC desc{D3D12_QUERY_HEAP_TYPE_TIMESTAMP,3};
+        CHECK(queue->GetTimestampFrequency(&frequency));
+        CHECK(device->CreateQueryHeap(&desc,IID_PPV_ARGS(&timestamps)));
+        timesReadback=Buffer(device.Get(),3*sizeof(UINT64),D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
     }
+    void stamp(unsigned index){list->EndQuery(timestamps.Get(),D3D12_QUERY_TYPE_TIMESTAMP,index);}
+    void resolveTimes(unsigned count){
+        list->ResolveQueryData(timestamps.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0,count,timesReadback.Get(),0);
+    }
+    // Called after the existing submission fence. The first interval measures
+    // AS builds (or NGX); DXR also records a second interval for tracing.
+    void readTimes(float& first,float* second=nullptr){
+        D3D12_RANGE read{0,(second?3u:2u)*sizeof(UINT64)}, noWrite{};
+        void* mapped=nullptr;CHECK(timesReadback->Map(0,&read,&mapped));
+        const auto* t=static_cast<const UINT64*>(mapped);
+        first=float(double(t[1]-t[0])*1000.0/frequency);
+        if(second)*second=float(double(t[2]-t[1])*1000.0/frequency);
+        timesReadback->Unmap(0,&noWrite);
+    }
+
+    float submitAndWait(DWORD timeout) {
+        CHECK(list->Close());
+        ID3D12CommandList* lists[]={list.Get()};
+        const auto start=std::chrono::steady_clock::now();
+        queue->ExecuteCommandLists(1,lists);
+        try {
+            CHECK(queue->Signal(fence.Get(),++ticket));
+            CHECK(fence->SetEventOnCompletion(ticket,event));
+            if(WaitForSingleObject(event,timeout)!=WAIT_OBJECT_0)
+                throw std::runtime_error("GPU completion timeout");
+            CHECK(device->GetDeviceRemovedReason());
+        } catch(...) {
+            // Abort this worker device before unwinding resources that were submitted.
+            device->RemoveDevice();
+            throw;
+        }
+        return std::chrono::duration<float,std::milli>(std::chrono::steady_clock::now()-start).count();
+    }
+
     void render(bridge::Packet& hdr) {
         const size_t pixels=size_t(hdr.width)*hdr.height, vertexCount=hdr.vertices;
-        if(!vertexCount || vertexCount%3 || vertexCount>bridge::maxVertices || !pixels || hdr.bytes!=bridge::bytes(hdr.width,hdr.height)) throw std::runtime_error("Frame layout");
+        if(!vertexCount || vertexCount%3 || vertexCount>bridge::maxVertices || !pixels || hdr.bytes!=bridge::bytes()) throw std::runtime_error("Frame layout");
         const auto start=std::chrono::steady_clock::now();
         auto* payload=reinterpret_cast<unsigned char*>(&hdr+1);
         upload(vb,payload,vertexCount*16);
-        upload(material,payload+vertexCount*16,pixels*16);
+        hdr.uploadMs=std::chrono::duration<float,std::milli>(std::chrono::steady_clock::now()-start).count();
         CHECK(alloc->Reset());CHECK(list->Reset(alloc.Get(),nullptr));
+        if(hdr.profile){if(!timestamps)setupTimers();stamp(0);}
     D3D12_RAYTRACING_GEOMETRY_DESC geom = {};
     geom.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
     geom.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
@@ -152,54 +221,65 @@ struct Renderer {
     td.ScratchAccelerationStructureData = tscratch->GetGPUVirtualAddress();
     list->BuildRaytracingAccelerationStructure(&td, 0, nullptr);
     UavBarrier(list.Get(), tlas.Get());
+        if(hdr.profile)stamp(1);
 
 
 
-        grow(out,pixels*16,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,true);
-        grow(readback,pixels*16,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
-    Constants c{};
-    c.width=hdr.width;c.height=hdr.height;c.frame=hdr.frame;c.directOnly=hdr.directOnly;
-    c.a=hdr.a;c.b=hdr.b;c.p00=hdr.p00;c.p11=hdr.p11;
-    c.fullWidth=hdr.outWidth;c.fullHeight=hdr.outHeight;
-    c.sampleX=hdr.sampleX;c.sampleY=hdr.sampleY;
-    memcpy(c.sunDir,hdr.sunDir,16);memcpy(c.sunRGB,hdr.sunRGB,16);memcpy(c.skyRGB,hdr.skyRGB,16);memcpy(c.up,hdr.up,16);
-    std::array<unsigned char,256> cb{};
-    std::memcpy(cb.data(),&c,sizeof(c));
-    upload(constants,cb.data(),cb.size());
-    list->SetComputeRootSignature(rs.Get()); list->SetPipelineState(pso.Get());
-    for (unsigned i=0;i<15;++i) list->SetComputeRootShaderResourceView(i,dummy->GetGPUVirtualAddress());
-    list->SetComputeRootShaderResourceView(0,tlas->GetGPUVirtualAddress());
-    list->SetComputeRootShaderResourceView(1,vb->GetGPUVirtualAddress());
-    list->SetComputeRootShaderResourceView(2,material->GetGPUVirtualAddress());
-    list->SetComputeRootShaderResourceView(14,material->GetGPUVirtualAddress());
-    list->SetComputeRootUnorderedAccessView(15,out->GetGPUVirtualAddress());
-    for (unsigned i=16;i<19;++i) list->SetComputeRootUnorderedAccessView(i,scratchOutput->GetGPUVirtualAddress());
-    list->SetComputeRootConstantBufferView(19,constants->GetGPUVirtualAddress());
-    list->Dispatch((c.width+7)/8,(c.height+7)/8,1);
-
-
-    D3D12_RESOURCE_BARRIER barrier{};
-    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    barrier.Transition.pResource = out.Get();
-    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
-    list->ResourceBarrier(1,&barrier);
-    list->CopyBufferRegion(readback.Get(),0,out.Get(),0,pixels*16);
-    std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter); list->ResourceBarrier(1,&barrier);
-    CHECK(list->Close());
-    ID3D12CommandList* lists[]{list.Get()};
-    queue->ExecuteCommandLists(1,lists);
-
-        CHECK(queue->Signal(fence.Get(),++ticket));CHECK(fence->SetEventOnCompletion(ticket,event));
-        if(WaitForSingleObject(event,4000)!=WAIT_OBJECT_0) throw std::runtime_error("GPU timeout");
-        CHECK(device->GetDeviceRemovedReason());
-        void* mapped=nullptr;CHECK(readback->Map(0,nullptr,&mapped));
-        std::memcpy(payload,mapped,pixels*16);readback->Unmap(0,nullptr);
-        const auto* hits=reinterpret_cast<const float*>(payload);
-        uint32_t count=0,secondary=0;
-        for(size_t i=0;i<pixels;i++){uint32_t packed;memcpy(&packed,hits+i*4+3,4);count+=hits[i*4]>0;secondary+=(packed>>24)&1;}
-        hdr.secondaryHits=secondary;
-        hdr.hitCount=count;hdr.ms=std::chrono::duration<float,std::milli>(std::chrono::steady_clock::now()-start).count();
+        Constants c{};
+        c.width=hdr.width;c.height=hdr.height;c.frame=hdr.frame;c.directOnly=hdr.directOnly;
+        c.a=hdr.a;c.b=hdr.b;c.p00=hdr.p00;c.p11=hdr.p11;
+        c.fullWidth=hdr.outWidth;c.fullHeight=hdr.outHeight;
+        c.collectStats=hdr.collectStats;c.sampleX=hdr.sampleX;c.sampleY=hdr.sampleY;
+        memcpy(c.sunDir,hdr.sunDir,16);memcpy(c.sunRGB,hdr.sunRGB,16);memcpy(c.skyRGB,hdr.skyRGB,16);memcpy(c.up,hdr.up,16);
+        std::array<unsigned char,256> cb{};
+        std::memcpy(cb.data(),&c,sizeof(c));
+        upload(constants,cb.data(),cb.size());
+        list->SetComputeRootSignature(rs.Get()); list->SetPipelineState(pso.Get());
+        D3D12_RESOURCE_BARRIER barriers[2]{};
+        barriers[0].Transition.pResource=sharedGuide.Get();
+        barriers[0].Transition.StateBefore=D3D12_RESOURCE_STATE_COMMON;
+        barriers[0].Transition.StateAfter=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        barriers[1].Transition.pResource=sharedHits.Get();
+        barriers[1].Transition.StateBefore=D3D12_RESOURCE_STATE_COMMON;
+        barriers[1].Transition.StateAfter=D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        list->ResourceBarrier(2,barriers);
+        list->SetComputeRootShaderResourceView(0,tlas->GetGPUVirtualAddress());
+        list->SetComputeRootShaderResourceView(1,vb->GetGPUVirtualAddress());
+        ID3D12DescriptorHeap* heaps[]={surfaceViews.Get()};
+        list->SetDescriptorHeaps(1,heaps);
+        list->SetComputeRootDescriptorTable(2,surfaceViews->GetGPUDescriptorHandleForHeapStart());
+        list->SetComputeRootConstantBufferView(3,constants->GetGPUVirtualAddress());
+        list->SetComputeRootUnorderedAccessView(4,tileStats->GetGPUVirtualAddress());
+        list->Dispatch((c.width+7)/8,(c.height+7)/8,1);
+        if(hdr.profile){stamp(2);resolveTimes(3);}
+        for(auto& barrier:barriers)std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);
+        list->ResourceBarrier(2,barriers);
+        if(hdr.collectStats){
+            D3D12_RESOURCE_BARRIER copy{};
+            copy.Transition.pResource=tileStats.Get();
+            copy.Transition.StateBefore=D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+            copy.Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
+            list->ResourceBarrier(1,&copy);
+            list->CopyBufferRegion(readback.Get(),0,tileStats.Get(),0,tileCount*8);
+            std::swap(copy.Transition.StateBefore,copy.Transition.StateAfter);
+            list->ResourceBarrier(1,&copy);
+        }
+        hdr.traceFenceMs=submitAndWait(4000);
+        hdr.buildGpuMs=hdr.traceGpuMs=-1;
+        if(hdr.profile)readTimes(hdr.buildGpuMs,&hdr.traceGpuMs);
+        if(hdr.collectStats){
+            void* mapped=nullptr;
+            D3D12_RANGE read{0,tileCount*8}, noWrite{};
+            CHECK(readback->Map(0,&read,&mapped));
+            const auto* counts=static_cast<const uint32_t*>(mapped);
+            hdr.hitCount=hdr.secondaryHits=0;
+            for(size_t tile=0;tile<tileCount;tile++){
+                hdr.hitCount+=counts[2*tile];
+                hdr.secondaryHits+=counts[2*tile+1];
+            }
+            readback->Unmap(0,&noWrite);
+        }
+        hdr.ms=std::chrono::duration<float,std::milli>(std::chrono::steady_clock::now()-start).count();
         hdr.completed=hdr.frame;
     }
 };
@@ -214,16 +294,31 @@ int wmain(int argc,wchar_t** argv){
     h.stop=OpenEventW(SYNCHRONIZE,FALSE,(name+L"-stop").c_str());
     h.process=OpenProcess(SYNCHRONIZE,FALSE,wcstoul(argv[2],nullptr,10));
     if(!h.mapping||!h.request||!h.response||!h.stop||!h.process){h.close();return 1;}
-    h.packet=static_cast<bridge::Packet*>(MapViewOfFile(h.mapping,FILE_MAP_ALL_ACCESS,0,0,0));
-    if(!h.packet || h.packet->protocol!=bridge::version){h.close();return 1;}
+    h.packet=static_cast<bridge::Packet*>(MapViewOfFile(h.mapping,FILE_MAP_ALL_ACCESS,0,0,bridge::bytes()));
+    if(!h.packet || h.packet->protocol!=bridge::version || h.packet->bytes!=bridge::bytes()){h.close();return 1;}
+    HANDLE waits[]={h.stop,h.process,h.request};
+    DWORD wake=WaitForMultipleObjects(2,waits,FALSE,0);
+    if(wake!=WAIT_TIMEOUT){h.close();return wake==WAIT_FAILED?1:0;}
     int rc=0;
     try{
         Renderer gpu; gpu.setup(h.packet->adapter);Reconstruction ngx(gpu);
-        SetEvent(h.response);
-        HANDLE waits[]={h.stop,h.process,h.request};
-        while(WaitForMultipleObjects(3,waits,FALSE,INFINITE)==WAIT_OBJECT_0+2){
-            if(h.packet->phase==0)gpu.render(*h.packet);else ngx.evaluate(*h.packet);SetEvent(h.response);
+        if(!SetEvent(h.response))throw std::runtime_error("Worker startup response");
+        bridge::RequestOrder order;
+        while((wake=WaitForMultipleObjects(3,waits,FALSE,INFINITE))==WAIT_OBJECT_0+2){
+            if(!order.accept(h.packet->phase,h.packet->frame,h.packet->mode!=0))
+                throw std::runtime_error("Worker phase or frame mismatch");
+            switch(h.packet->phase){
+                case bridge::Configure:
+                    gpu.openTraceSurfaces(*h.packet);
+                    if(h.packet->mode){ngx.setup(*h.packet);h.packet->ngxFenceMs=gpu.submitAndWait(15000);}
+                    break;
+                case bridge::Trace: gpu.render(*h.packet);break;
+                case bridge::Evaluate: ngx.evaluate(*h.packet);break;
+                default: throw std::runtime_error("Unknown bridge phase");
+            }
+            if(!SetEvent(h.response))throw std::runtime_error("Worker response");
         }
+        if(wake!=WAIT_OBJECT_0 && wake!=WAIT_OBJECT_0+1)throw std::runtime_error("Worker request wait");
     }catch(const std::exception& error){FILE* file=_wfopen(L"LfsPathNGX-error.log",L"a");if(file){fprintf(file,"frame=%u phase=%u result=%08x error=%s\n",h.packet->frame,h.packet->phase,h.packet->ngxResult,error.what());fclose(file);}h.packet->status=1;SetEvent(h.response);rc=1;}
     h.close();return rc;
 }

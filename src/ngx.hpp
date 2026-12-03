@@ -1,6 +1,7 @@
 #pragma once
 #include <d3d11.h>
 #include <filesystem>
+#include "reconstruction_history.hpp"
 #include "nvsdk_ngx.h"
 #include "nvsdk_ngx_helpers_dlssd_d3d.h"
 
@@ -9,12 +10,6 @@ struct Reconstruction {
     explicit Reconstruction(Renderer& r):gpu(r){}
     ComPtr<ID3D12Resource> textures[8];
     void begin(){CHECK(gpu.alloc->Reset());CHECK(gpu.list->Reset(gpu.alloc.Get(),nullptr));}
-    void submit(){
-        CHECK(gpu.list->Close());ID3D12CommandList* lists[]={gpu.list.Get()};gpu.queue->ExecuteCommandLists(1,lists);
-        CHECK(gpu.queue->Signal(gpu.fence.Get(),++gpu.ticket));CHECK(gpu.fence->SetEventOnCompletion(gpu.ticket,gpu.event));
-        if(WaitForSingleObject(gpu.event,15000)!=WAIT_OBJECT_0)throw std::runtime_error("NGX GPU completion");
-        CHECK(gpu.device->GetDeviceRemovedReason());
-    }
     void transition(bool before){
         D3D12_RESOURCE_BARRIER barriers[8]{};
         for(int i=0;i<8;i++){auto& b=barriers[i].Transition;b.pResource=textures[i].Get();b.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;b.StateBefore=D3D12_RESOURCE_STATE_COMMON;b.StateAfter=i==7?D3D12_RESOURCE_STATE_UNORDERED_ACCESS:D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;if(!before)std::swap(b.StateBefore,b.StateAfter);}
@@ -23,8 +18,8 @@ struct Reconstruction {
     NVSDK_NGX_Parameter* params=nullptr;
     NVSDK_NGX_Handle* feature=nullptr;
     bool initialized=false, sr=false;
-    unsigned last=0;
-    std::chrono::steady_clock::time_point lastTime;
+    bridge::ReconstructionHistory history;
+    std::chrono::steady_clock::time_point lastTime{};
     void require(NVSDK_NGX_Result result, bridge::Packet& p) {
         p.ngxResult=unsigned(result);
         if(NVSDK_NGX_FAILED(result))throw std::runtime_error("NGX feature failed");
@@ -62,10 +57,11 @@ struct Reconstruction {
         }
     }
     void evaluate(bridge::Packet& p) {
-        if(!feature){setup(p);submit();}begin();transition(true);
+        begin();transition(true);
+        if(p.profile)gpu.stamp(0);
         auto now=std::chrono::steady_clock::now();
-        float delta=last?std::chrono::duration<float,std::milli>(now-lastTime).count():16.f;
-        bool reset=p.resetHistory||last+1!=p.frame||delta>200.f;
+        float delta=lastTime!=std::chrono::steady_clock::time_point{}?std::chrono::duration<float,std::milli>(now-lastTime).count():16.f;
+        bool reset=history.needsReset(p.frame,delta,p.resetHistory!=0);
         if(sr){
             NVSDK_NGX_D3D12_DLSS_Eval_Params e{};e.Feature.pInColor=textures[0].Get();e.Feature.pInOutput=textures[7].Get();
             e.pInDepth=textures[1].Get();e.pInMotionVectors=textures[2].Get();e.InRenderSubrectDimensions={p.width,p.height};e.InJitterOffsetX=p.jitter[0];e.InJitterOffsetY=p.jitter[1];e.InMVScaleX=e.InMVScaleY=1;e.InReset=reset;e.InPreExposure=e.InExposureScale=1;
@@ -77,7 +73,12 @@ struct Reconstruction {
             alignas(16) float view[16],projection[16];memcpy(view,p.view,64);memcpy(projection,p.projection,64);e.pInWorldToViewMatrix=view;e.pInViewToClipMatrix=projection;e.InFrameTimeDeltaInMsec=delta;
             require(NGX_D3D12_EVALUATE_DLSSD_EXT(gpu.list.Get(),feature,params,&e),p);
         }
-        transition(false);submit();last=p.frame;lastTime=now;p.reconstructed=p.frame;
+        if(p.profile){gpu.stamp(1);gpu.resolveTimes(2);}
+        transition(false);
+        p.ngxFenceMs=gpu.submitAndWait(15000);
+        if(p.profile)gpu.readTimes(p.ngxGpuMs);
+        history.completed(p.frame,delta);lastTime=now;
+        p.ngxIntervalMs=delta;p.resetHistory=reset;p.reconstructed=p.frame;
     }
     ~Reconstruction(){
         if(feature)NVSDK_NGX_D3D12_ReleaseFeature(feature);

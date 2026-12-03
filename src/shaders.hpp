@@ -59,8 +59,10 @@ RWTexture2D<float2> velocity:register(u3);
 RWTexture2D<uint4> outputTex:register(u0);RWTexture2D<float4> surface:register(u1);
 RWTexture2D<float4> opaque:register(u2);
 uint pack(float3 c){uint3 b=round(saturate(c)*255);return b.x|(b.y<<8)|(b.z<<16);}
-[numthreads(8,8,1)]void main(uint2 dst:SV_DispatchThreadID){
- uint w,h;outputTex.GetDimensions(w,h);if(any(dst>=uint2(w,h)))return;
+RWTexture2D<uint2> tileMask:register(u4);
+groupshared uint covered[64];
+bool gather(uint2 dst){
+ uint w,h;outputTex.GetDimensions(w,h);if(any(dst>=uint2(w,h)))return false;
  uint2 p=nativePixel(dst,fullSize,uint2(w,h),phase);
  uint ns=1;
 #ifdef MULTI
@@ -74,7 +76,7 @@ uint pack(float3 c){uint3 b=round(saturate(c)*255);return b.x|(b.y<<8)|(b.z<<16)
    float2 m=SAMPLE(marker,p,sampleIndex);
    if(visibleMarker(m,z,SAMPLE(markerDepth,p,sampleIndex)) && preferMarker(m,anchor))anchor=m;
  }
- if(!anchor.y){outputTex[dst]=uint4(asuint(nearest),0,0,0);surface[dst]=0;opaque[dst]=0;velocity[dst]=0;return;}
+ if(!anchor.y){outputTex[dst]=uint4(asuint(nearest),0,0,0);surface[dst]=0;opaque[dst]=0;velocity[dst]=0;return false;}
  uint count=0;float4 base=0,native=0,lights=0;float visibility=0;float2 motion=0;
  for(uint i=0;i<ns;i++){
    float z=SAMPLE(depthTex,p,i);float2 m=SAMPLE(marker,p,i);
@@ -88,11 +90,21 @@ uint pack(float3 c){uint3 b=round(saturate(c)*255);return b.x|(b.y<<8)|(b.z<<16)
  base/=count;lights/=count;native/=count;
  outputTex[dst]=uint4(asuint(anchor.x),uint(anchor.y),pack(sqrt(saturate(base.rgb)))|(uint(round(lights.a*255))<<24),pack(log2(1+max(0,lights.rgb))*.2)|(uint(round(255*visibility/count))<<24));
  velocity[dst]=motion/count;surface[dst]=base;opaque[dst]=float4(native.rgb,count/(float)ns);
+ return true;
+}
+[numthreads(8,8,1)]void main(uint2 dst:SV_DispatchThreadID,uint2 tile:SV_GroupID,uint lane:SV_GroupIndex){
+ covered[lane]=gather(dst)?1:0;
+ GroupMemoryBarrierWithGroupSync();
+ if(lane==0){
+   uint2 bits=0;
+   [unroll]for(uint i=0;i<32;i++)bits|=uint2(covered[i],covered[i+32])<<i;
+   tileMask[tile]=bits;
+ }
 }
 )";
 constexpr const char* compositeSource=R"(
-Texture2D<float4> scene:register(t0),rays:register(t1),surface:register(t2),opaque:register(t3);
-Texture2D<uint4> guides:register(t4);
+Texture2D<float4> scene:register(t0),surface:register(t2),opaque:register(t3);
+Texture2D<uint4> rays:register(t1),guides:register(t4);
 float4 vs(uint id:SV_VertexID):SV_Position{return float4(id==2?3:-1,id==1?3:-1,0,1);}
 cbuffer PixelPhase:register(b0){uint2 phase;uint2 fullSize;}
 float4 ps(float4 pos:SV_Position):SV_Target{

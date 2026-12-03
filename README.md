@@ -21,11 +21,13 @@ LFS Path Lighting adds real-time ray-traced sunlight, indirect lighting and refl
 
 | Control | Function |
 |---|---|
+| **Home → LFS Path Lighting → Path tracing** | Turn path tracing on or off for this session. F8 controls the same switch. |
+| **Home → LFS Path Lighting → Reconstruction** | Select DLSS Ray Reconstruction (denoising and upscaling), DLSS Super Resolution or the spatial filter. **Active** shows the last completed path. The default is Ray Reconstruction. |
 | **Home → LFS Path Lighting → DLSS quality** | Choose Ultra Performance, Performance, Balanced, Quality or Native (DLAA). The menu shows the render and output resolutions and saves your choice in `LfsPathNGX/settings.ini`. |
 | **Home → HSF → FRAME GEN / MULTIPLIER** | Toggle frame generation and choose a supported multiplier from 2× to 6×. The installer defaults to 2×. |
 | **F8** | Toggle DXR lighting during a race. |
 
-Native (DLAA) renders at the output resolution. Switching quality modes resets the reconstruction history and can pause the game for a few seconds. HSF uses optical flow from LaunchPad and depth from the scene. If you use a custom ReShade preset, enable **MartysMods_Launchpad** in that preset.
+Native (DLAA) renders at the output resolution. Quality and Balanced trace fewer pixels per rendered frame. Switching quality resets reconstruction history. LFS displays its own frames while the worker opens the new surfaces and creates the selected feature. HSF uses optical flow from LaunchPad and depth from the scene. If you use a custom ReShade preset, enable **MartysMods_Launchpad** in that preset.
 
 To verify reconstruction, look for `NGX Ray Reconstruction Evaluate OK` in `LfsPathLighting.log`. The `secondary=` field reports secondary ray hits. For frame generation, check `real`, `shown` and `generating` in `HSF.log`.
 
@@ -44,9 +46,11 @@ For renderer regression commands and the garage-facing replay A/B procedure, see
 - The add-on identifies opaque passes using shaders from the installed game. It captures triangles, camera parameters, normals, MSAA coverage and object motion.
 - The DXR renderer builds acceleration structures from the captured triangles. It traces sun shadows and secondary rays for diffuse lighting and glossy reflections. Ray origins correspond to the pixels selected from the depth buffer.
 - Shared memory and textures carry geometry and render results between the two processes. Reconstruction runs in the D3D12 process on the same GPU. LFS still draws the sky, transparent materials and user interface through its own rendering passes.
-- Capture uses the geometry available in the current frame, with a budget of **600,000 triangles**. The `dropped=` log field counts draw calls skipped when the budget is exhausted. Data transfer and synchronization can limit the base frame rate.
+- Capture uses the geometry available in the current frame, with a budget of **600,000 triangles**. The `dropped=` log field counts draw calls skipped when the budget is exhausted. Geometry still passes through CPU memory. The guide and ray results stay in shared GPU textures. The game waits for the current frame at each ownership transfer.
 
 The tested configuration used 64-bit Windows, a GPU with DXR 1.1 support and GeForce RTX hardware for the NVIDIA features. The frame generation multipliers available in HSF depend on the GPU and driver. [HSF hardware requirements](https://github.com/Capt-Hunter/HSF)
+
+For the repeatable RTX comparison, log fields and failure checks, see [Testing the LFS bridge](docs/bridge-checks.md).
 
 ## Build from source
 

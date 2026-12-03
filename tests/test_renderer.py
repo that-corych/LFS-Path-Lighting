@@ -1,6 +1,7 @@
 """Run LFS renderer fixtures on a Vulkan adapter (a software adapter is sufficient)."""
 import math
 import os
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -14,6 +15,8 @@ from compile_shaders import embedded_shader
 ROOT = Path(__file__).resolve().parents[1]
 # Point this at a second checkout to run the integration fixtures on its shaders.
 SRC = Path(os.environ.get("LFS_TEST_SOURCE", ROOT)) / "src"
+# The same fixtures can also be run against protocol 6/7 source checkouts.
+PROTOCOL = int(re.search(r"\bversion\s*=\s*(\d+)", (SRC / "bridge.hpp").read_text())[1])
 DXC = os.environ.get("DXC", "dxc")
 
 
@@ -94,7 +97,7 @@ class RendererTests(unittest.TestCase):
         # A second tap across a depth step must stay out of the road filter.
         step_row = 410
         impulse = [v for row in range(low) for v in [float(row in (center + 2, step_row))] * 3 + [0]]
-        job.texture(1, size, "rgba32float", pack(impulse, "f"))
+        job.texture(1, size, "rgba32uint" if PROTOCOL >= 8 else "rgba32float", pack(impulse, "f"))
         job.texture(2, size, "rgba32float", pack([1, 1, 1, 1] * low, "f"))
         job.texture(3, size, "rgba32float", pack([0, 0, 0, 1] * low, "f"))
         guide = []
@@ -167,8 +170,12 @@ class RendererTests(unittest.TestCase):
             job.bind(slot, self.msaa_texture(values, size[0]).create_view())
         guide, surface, opaque, motion = [job.texture(8 + i, size, fmt) for i, fmt in
                                           enumerate(["rgba32uint", "rgba32float", "rgba32float", "rg32float"])]
+        if PROTOCOL >= 8:
+            mask = job.texture(12, (1, 1, 1), "rg32uint")
         job.constants(struct.pack("<4I", 6, 6, size[0], 1))
         job.run((1, 1))
+        if PROTOCOL >= 8:
+            self.assertEqual(self.pixel(mask, 0, 0, "<2I"), (0b11011, 0))
         for x, (depth, normal, albedo, coverage) in enumerate([(curb[1], 8, 0.75, 0.25)] * 2 +
                                                                 [(hidden[0], 0, 0, 0), (road[1], 7, 0.25, 1),
                                                                  (road[1], 7, 0.25, 1)]):
