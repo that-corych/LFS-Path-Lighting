@@ -1,5 +1,6 @@
 #include "bridge.hpp"
 #include "shaders.hpp"
+#include "surface_source.hpp"
 #include "prepare.hpp"
 #include "stability.hpp"
 #include <imgui.h>
@@ -67,7 +68,8 @@ void readDatabase(){
 ComPtr<ID3DBlob> compile(const char* code,const char* entry,const char* target,bool multi=false){
     D3D_SHADER_MACRO defs[]={{"MULTI","1"},{nullptr,nullptr}};
     ComPtr<ID3DBlob> blob,error;
-    HRESULT hr=D3DCompile(code,strlen(code),nullptr,multi?defs:nullptr,nullptr,entry,target,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&blob,&error);
+    const std::string source = std::string(surfaceSource) + "\n" + code;
+    HRESULT hr=D3DCompile(source.data(),source.size(),nullptr,multi?defs:nullptr,nullptr,entry,target,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&blob,&error);
     if(FAILED(hr)&&error)note("%s",(char*)error->GetBufferPointer());CHECK(hr);return blob;
 }
 struct Render {
@@ -463,6 +465,7 @@ void Render::finish(ID3D11Texture2D* back){
         setupSpatialColor(bb.Format);
         D3D11_VIEWPORT viewport{0,0,float(w),float(h),0,1};deferred->RSSetViewports(1,&viewport);
         deferred->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);deferred->VSSetShader(tri.Get(),nullptr,0);deferred->PSSetShader(combine.Get(),nullptr,0);
+        deferred->PSSetConstantBuffers(0,1,phaseCB.GetAddressOf());
         deferred->PSSetShaderResources(0,5,views);deferred->OMSetRenderTargets(1,outRT.GetAddressOf(),nullptr);deferred->Draw(3,0);execute();
         if(!goodFrames||restartWorker)note("DXR active, spatial reconstruction");
     }

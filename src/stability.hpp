@@ -28,12 +28,14 @@ Result main(float4 position:SV_Position){
  float2 mv=velocity.Load(int3(low,0))*float2(.5,-.5),uv=position.xy/size+mv;
  if(historyValid && all(uv>0) && all(uv<1)){
    float4 old=history.SampleLevel(bilinear,uv,0);
-   float trust=old.a>0?exp(-60*abs(old.a-z)/max(.0001,z)):0;
+   float trust=depthAgreement(old.a,z);
    trust*=lerp(.90,.55,saturate(length(mv*size)/10));
-      float stationary=stillCamera*unchanged*(1-saturate(length(mv*size)*2));
+   float stationary=stillCamera*unchanged*(1-saturate(length(mv*size)*2));
    float4 same=history.Load(int3(p,0));
-   trust=lerp(trust,max(trust,.993),stationary*float(same.a>0));
-   current=lerp(current,lerp(old.rgb,same.rgb,stationary),trust);
+   // Apply each depth test to the correction from that same location.
+   float3 reprojected=lerp(current,old.rgb,trust);
+   float3 fixedPixel=lerp(current,same.rgb,.993*depthAgreement(same.a,z));
+   current=lerp(reprojected,fixedPixel,stationary);
  }
  o.correction=float4(current,z);o.color=float4(max(0,(base.rgb+.035)*exp2(current)-.035),base.a);return o;
 }
