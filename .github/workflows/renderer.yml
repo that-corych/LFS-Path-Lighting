@@ -1,83 +1,37 @@
-name: LFS renderer
-
-on: [push, pull_request]
-
-permissions:
-  contents: read
+name: Package verified LFS v0.1.2 build
+on:
+  push:
+    branches: [build/windows-v0.1.2]
 
 jobs:
-  windows:
-    runs-on: windows-2022
+  package:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: 1241d7597bcf65d89b7ed6033afbf8f304c33cef
-      - name: Check out NGX build headers and x64 library
-        uses: actions/checkout@v6
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
         with:
-          repository: NVIDIA/DLSS
-          ref: 9981c6350dc58c0ce21f024fd65e31e851c31689
-          path: deps/DLSS
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /include/
-            /lib/Windows_x86_64/x64/nvsdk_ngx_d.lib
-            /LICENSE.txt
-      - name: Locate x64 Windows SDK shader compilers
-        shell: pwsh
-        run: |
-          $bin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
-          $sdk = Get-ChildItem $bin -Directory | Where-Object {
-            (Test-Path "$_/x64/dxc.exe") -and (Test-Path "$_/x64/fxc.exe")
-          } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
-          if (!$sdk) { throw 'Windows SDK shader compilers are missing' }
-          "$($sdk.FullName)/x64" >> $env:GITHUB_PATH
-      - name: Compile the runtime shader profiles
-        run: python tests/compile_shaders.py --fxc fxc.exe
-      - name: Configure Win32 add-on
-        run: cmake -S . -B build/win32 -A Win32
-      - name: Build Win32 add-on
-        run: cmake --build build/win32 --config Release
-      - name: Configure x64 DXR renderer
-        run: cmake -S . -B build/x64 -A x64
-      - name: Build x64 DXR renderer
-        run: cmake --build build/x64 --config Release
-
-      - name: Retain the verified release binaries
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory release-bin
-          Copy-Item build/win32/Release/LfsPathLighting.addon32,build/x64/Release/LfsPathRenderer.exe release-bin
-          git rev-parse HEAD | Set-Content -Encoding ascii release-bin/source.txt
-          Get-FileHash release-bin/LfsPathLighting.addon32,release-bin/LfsPathRenderer.exe -Algorithm SHA256 |
-            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_.Path))" } |
-            Set-Content -Encoding ascii release-bin/hashes.txt
-      - uses: actions/upload-artifact@v4
-        with:
+          repository: that-corych/LFS-Path-Lighting
+          run-id: 47198034464
           name: windows-release-binaries-v0.1.2
-          path: release-bin/
-          if-no-files-found: error
-          retention-days: 7
-
-  shader-fixtures:
-    runs-on: ubuntu-24.04
-    env:
-      WGPU_BACKEND_TYPE: Vulkan
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: 1241d7597bcf65d89b7ed6033afbf8f304c33cef
-      - name: Install software Vulkan and test tools
+          path: ci-binaries
+          github-token: ${{ github.token }}
+      - name: Verify the binaries and assemble the installer ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y mesa-vulkan-drivers
-          python3 -m venv "$RUNNER_TEMP/lfs-tests"
-          "$RUNNER_TEMP/lfs-tests/bin/pip" install wgpu==0.28.1
-          mkdir "$RUNNER_TEMP/dxc"
-          cd "$RUNNER_TEMP/dxc"
-          curl -fsSL --retry 3 -o dxc.tgz https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2505.1/linux_dxc_2025_07_14.x86_64.tar.gz
-          echo 'f2213da1fc99dc8778c8823078e16ba97c7f80f86a1d4520ab1adf4b462bc48c  dxc.tgz' | sha256sum -c -
-          tar -xzf dxc.tgz
-          echo "$RUNNER_TEMP/dxc/bin" >> "$GITHUB_PATH"
-      - name: Run numerical shader fixtures
-        run: '"$RUNNER_TEMP/lfs-tests/bin/python" tests/test_renderer.py'
+          gh release download v0.1.1 --repo that-corych/LFS-Path-Lighting --pattern '*Windows.zip' --output previous.zip
+          python3 scripts/package_v012.py
+          cd dist/v0.1.2
+          sha256sum --check SHA256SUMS.txt
+      - name: Stage assets on the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view v0.1.2 --repo that-corych/LFS-Path-Lighting --json isDraft,targetCommitish | jq -e '.isDraft and .targetCommitish == "1241d7597bcf65d89b7ed6033afbf8f304c33cef"'
+          gh release upload v0.1.2 --repo that-corych/LFS-Path-Lighting dist/v0.1.2/LFS-Path-Lighting-v0.1.2-Windows.zip dist/v0.1.2/SHA256SUMS.txt
