@@ -43,9 +43,21 @@ bool preferMarker(float2 candidate, float2 anchor)
     return candidate.x > anchor.x || (candidate.x == anchor.x && candidate.y > anchor.y);
 }
 
+int2 octCode(uint packed)
+{
+    uint v = packed - 1;
+    return int2(v & 2047, v >> 11);
+}
+
+bool compatibleNormals(uint a, uint b)
+{
+    // Adjacent triangles on a smooth surface can round to adjacent codes.
+    return a != 0 && b != 0 && all(abs(octCode(a) - octCode(b)) <= 1);
+}
+
 bool sameSurface(float2 marker, float2 anchor)
 {
-    return marker.y == anchor.y && abs(anchor.x - marker.x) <= depthTolerance(anchor.x);
+    return abs(anchor.x - marker.x) <= depthTolerance(anchor.x) && compatibleNormals(uint(marker.y), uint(anchor.y));
 }
 
 float axisSlope(float back, float ahead, int backPixels, int aheadPixels,
@@ -60,17 +72,6 @@ float axisSlope(float back, float ahead, int backPixels, int aheadPixels,
 float depthAgreement(float historyDepth, float currentDepth)
 {
     return historyDepth > 0 ? exp(-60 * abs(historyDepth - currentDepth) / max(0.0001, currentDepth)) : 0;
-}
-
-float stationaryTrust(float historyDepth, float currentDepth)
-{
-    return 0.993 * depthAgreement(historyDepth, currentDepth);
-}
-
-float2 octCoordinates(uint packed)
-{
-    uint v = packed - 1;
-    return float2(v & 2047, v >> 11) / 2047;
 }
 
 // Depth is affine in native raster coordinates on a projected triangle.
@@ -94,8 +95,8 @@ float3 filteredLighting(Texture2D<uint4> guides, Texture2D<float4> rays,
         uint4 lo = guides[clamp(p-step, 0, limit)], hi = guides[clamp(p+step, 0, limit)];
         slope[axis] = axisSlope(z - asfloat(lo.x), asfloat(hi.x) - z,
             -offsets[1][axis], offsets[3][axis],
-            offsets[1][axis] < 0 && lo.y == center.y && (lo.z >> 24) == (center.z >> 24),
-            offsets[3][axis] > 0 && hi.y == center.y && (hi.z >> 24) == (center.z >> 24));
+            offsets[1][axis] < 0 && compatibleNormals(lo.y, center.y) && (lo.z >> 24) == (center.z >> 24),
+            offsets[3][axis] > 0 && compatibleNormals(hi.y, center.y) && (hi.z >> 24) == (center.z >> 24));
     }
 
     float3 diffuse = 0, specular = 0;
@@ -107,7 +108,7 @@ float3 filteredLighting(Texture2D<uint4> guides, Texture2D<float4> rays,
         float predicted = z + dot(slope, float2(offsets[i+2].x, offsets[j+2].y));
         float residual = abs(asfloat(tap.x) - predicted) / max(0.0001, z);
         float weight = exp(-dot(falloff, float3(i*i+j*j, residual,
-            length(octCoordinates(center.y) - octCoordinates(tap.y)))));
+            length(float2(octCode(center.y) - octCode(tap.y)) / 2047))));
         float4 ray = rays[q];
         uint packed = asuint(ray.a);
         float3 rgb = float3(packed & 255, (packed >> 8) & 255, (packed >> 16) & 255) / 255;

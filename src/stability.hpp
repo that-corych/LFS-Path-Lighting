@@ -32,7 +32,7 @@ Result main(float4 position:SV_Position){
    trust*=lerp(.90,.55,saturate(length(mv*size)/10));
    float stationary=stillCamera*unchanged*(1-saturate(length(mv*size)*2));
    float4 same=history.Load(int3(p,0));
-   trust=lerp(trust,stationaryTrust(same.a,z),stationary);
+   trust=lerp(trust,.993*depthAgreement(same.a,z),stationary);
    current=lerp(current,lerp(old.rgb,same.rgb,stationary),trust);
  }
  o.correction=float4(current,z);o.color=float4(max(0,(base.rgb+.035)*exp2(current)-.035),base.a);return o;

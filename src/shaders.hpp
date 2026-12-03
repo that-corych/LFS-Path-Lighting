@@ -68,7 +68,7 @@ uint pack(float3 c){uint3 b=round(saturate(c)*255);return b.x|(b.y<<8)|(b.z<<16)
 #endif
  float nearest=0;
  float2 anchor=0;
- [loop]for(uint sampleIndex=0;sampleIndex<ns;sampleIndex++){
+ for(uint sampleIndex=0;sampleIndex<ns;sampleIndex++){
    float z=SAMPLE(depthTex,p,sampleIndex);
    nearest=max(nearest,z);
    float2 m=SAMPLE(marker,p,sampleIndex);
@@ -76,7 +76,7 @@ uint pack(float3 c){uint3 b=round(saturate(c)*255);return b.x|(b.y<<8)|(b.z<<16)
  }
  if(!anchor.y){outputTex[dst]=uint4(asuint(nearest),0,0,0);surface[dst]=0;opaque[dst]=0;velocity[dst]=0;return;}
  uint count=0;float4 base=0,native=0,lights=0;float visibility=0;float2 motion=0;
- [loop]for(uint i=0;i<ns;i++){
+ for(uint i=0;i<ns;i++){
    float z=SAMPLE(depthTex,p,i);float2 m=SAMPLE(marker,p,i);
    // Compare hardware depths at the same MSAA sample. The interpolated
    // pixel-center depth in m.x is for placing the ray, not testing coverage.

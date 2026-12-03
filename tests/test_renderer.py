@@ -91,13 +91,17 @@ class RendererTests(unittest.TestCase):
         job = Dispatch(self.device, embedded_shader(SRC, "prepare.hpp", "ngxInputs"))
         size = (1, low, 1)
         job.texture(0, (1, full, 1), "rgba32float", pack([0, 0, 0, 1] * full, "f"))
-        impulse = [v for row in range(low) for v in [float(row == center + 2)] * 3 + [0]]
+        # A second tap across a depth step must stay out of the road filter.
+        step_row = 410
+        impulse = [v for row in range(low) for v in [float(row in (center + 2, step_row))] * 3 + [0]]
         job.texture(1, size, "rgba32float", pack(impulse, "f"))
         job.texture(2, size, "rgba32float", pack([1, 1, 1, 1] * low, "f"))
         job.texture(3, size, "rgba32float", pack([0, 0, 0, 1] * low, "f"))
         guide = []
         for row in range(low):
             depth = max(0.0001, 0.01 + (native(row) - native(center)) * 0.0004)
+            if row >= step_row - 4:
+                depth = 0.1 if row < step_row else 0.3
             guide.extend([float_bits(depth), 4192256, 0, 0])
         job.texture(4, size, "rgba32uint", pack(guide, "I"))
         job.texture(5, size, "rg32float", pack([0, 0] * low, "f"))
@@ -108,6 +112,7 @@ class RendererTests(unittest.TestCase):
         measured = self.pixel(outputs[0], 0, center, "<4f")[0]
         expected = math.exp(-0.19 * 4) / sum(math.exp(-0.19 * j * j) for j in range(-2, 3))
         self.assertAlmostEqual(measured, expected, delta=1e-5)
+        self.assertLess(self.pixel(outputs[0], 0, step_row - 2, "<4f")[0], 1e-5)
 
     def msaa_texture(self, values, width):
         # Populate every sample separately so MSAA sample order and depth
@@ -140,12 +145,15 @@ class RendererTests(unittest.TestCase):
     def test_gather_msaa(self):
         # Each entry gives scene depth, marker center depth, normal, albedo
         # and captured hardware depth. The last sample belongs to an occluder.
-        road = (0.012, 0.01, 7, 0.25, 0.012)
-        curb = (0.013, 0.01004, 8, 0.75, 0.013)
-        hidden = (0.1, 0.09, 9, 1, 0.08)
+        # Binary16-exact inputs make texture writes identical across drivers.
+        road = (1/64, 1/128, 7, 0.25, 1/64)
+        curb = (1/32, 1/128 + 1/32768, 8, 0.75, 1/32)
+        hidden = (1/8, 1/16, 9, 1, 1/16)
+        smooth_road = (road[0], road[1], 6, 0.25, road[4])
         sky = (0, 0, 0, 0, 0)
         samples = [road, curb, road, hidden]
-        pixels = [samples, samples[1:] + samples[:1], [sky, hidden, sky, sky], [road] * 4]
+        pixels = [samples, samples[1:] + samples[:1], [sky, hidden, sky, sky], [road] * 4,
+                  [road, smooth_road, smooth_road, road]]
         size = (len(pixels), 1, 1)
         inputs = [[] for _ in range(7)]
         for pixel in pixels:
@@ -162,10 +170,10 @@ class RendererTests(unittest.TestCase):
         job.constants(struct.pack("<4I", 6, 6, size[0], 1))
         job.run((1, 1))
         for x, (depth, normal, albedo, coverage) in enumerate([(curb[1], 8, 0.75, 0.25)] * 2 +
-                                                                [(hidden[0], 0, 0, 0), (road[1], 7, 0.25, 1)]):
+                                                                [(hidden[0], 0, 0, 0), (road[1], 7, 0.25, 1),
+                                                                 (road[1], 7, 0.25, 1)]):
             with self.subTest(pixel=x):
-                half = struct.unpack("<e", struct.pack("<e", depth))[0]
-                self.assertEqual(self.pixel(guide, x, 0, "<4I")[:2], (float_bits(half), normal))
+                self.assertEqual(self.pixel(guide, x, 0, "<4I")[:2], (float_bits(depth), normal))
                 self.assertEqual(self.pixel(surface, x, 0, "<4f")[0], albedo)
                 self.assertEqual(self.pixel(opaque, x, 0, "<4f")[3], coverage)
                 self.assertEqual(self.pixel(motion, x, 0, "<2f")[0], albedo)
