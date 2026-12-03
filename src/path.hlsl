@@ -1,3 +1,4 @@
+#include "surface.hlsli"
 RaytracingAccelerationStructure scene:register(t0);
 ByteAddressBuffer vertices:register(t1),surfaces:register(t2);
 RWByteAddressBuffer output:register(u0);
@@ -60,10 +61,8 @@ float3 secondary(float3 p,float3 dir,inout uint rng,inout uint anyHit,out float 
  uint pos=16*(xy.y*W+xy.x);uint4 g=surfaces.Load4(pos);if(!g.y){output.Store4(pos,0);return;}
  // Depth belongs to the selected native pixel, including at a clamped odd edge.
  // Using the half-resolution cell center places rays below grazing surfaces.
- uint2 sourcePixel=min(((12*xy+sampleOffset)*fullSize)/(12*uint2(W,H)),fullSize-1);
- float z=B/(asfloat(g.x)-A);float2 ndc=(sourcePixel+.5)/float2(fullSize)*2-1;
- float3 p=z*float3(ndc.x/Px,-ndc.y/Py,1),n=normal(g.y),eye=normalize(-p);
- if(dot(n,eye)<0)n=-n;
+ float3 p=primaryPosition(xy,fullSize,uint2(W,H),sampleOffset,asfloat(g.x),float4(A,B,Px,Py));
+ float3 n=normal(g.y),eye=normalize(-p);
  uint rng=(xy.y*W+xy.x+1)*2654435761u+frame*2246822519u;
  float3 illumination=localLight(g.w)+((g.w>>24)/255.)*lightAt(p,n,rng),spec=0;
  uint hit=0;float specDistance=1800;float3 origin=p+n*max(.018,length(p)*.00008);

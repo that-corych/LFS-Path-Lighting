@@ -37,6 +37,8 @@ Both panels below show the same patch of asphalt in the same frame. On the left,
 
 ![The same Blackwood road surface with the old final pass on the left and Ray Reconstruction output on the right](docs/blackwood-road.jpg)
 
+For renderer regression commands and the garage-facing replay A/B procedure, see [Blackwood validation](docs/blackwood-validation.md).
+
 ## How the renderer works
 
 - The add-on identifies opaque passes using shaders from the installed game. It captures triangles, camera parameters, normals, MSAA coverage and object motion.

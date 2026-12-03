@@ -27,6 +27,7 @@ Surface main(float4 pos:SV_Position,float4 c:COLOR0,float3 uv:TEXCOORD0,float4 l
  float4 tex=diffuse.Sample(ss,uv.xy);if(kind.x>.5)clip(tex.a-.45);
  float3 localNormal=n.x*m[8].xyz+n.y*m[9].xyz+n.z*m[10].xyz;
  float3 vn=normalize(float3(dot(localNormal,m[0].xyz),dot(localNormal,m[1].xyz),dot(localNormal,m[2].xyz)));
+ vn=cameraSideNormal(vn,viewPos,ddx(viewPos),ddy(viewPos));
  float2 oct=vn.xy/max(.0001,dot(abs(vn),1));if(vn.z<0)oct=(1-abs(oct.yx))*float2(oct.x>=0?1:-1,oct.y>=0?1:-1);
  uint2 b=round(saturate(oct*.5+.5)*2047);Surface s;s.marker=float2(pos.z,1+b.x+2048*b.y);
  s.base=float4(max(0,tex.rgb*c.rgb),min(1,exp(uv.z)));
@@ -60,23 +61,30 @@ RWTexture2D<float4> opaque:register(u2);
 uint pack(float3 c){uint3 b=round(saturate(c)*255);return b.x|(b.y<<8)|(b.z<<16);}
 [numthreads(8,8,1)]void main(uint2 dst:SV_DispatchThreadID){
  uint w,h;outputTex.GetDimensions(w,h);if(any(dst>=uint2(w,h)))return;
- uint2 p=min(((12*dst+phase)*fullSize)/(12*uint2(w,h)),fullSize-1);
+ uint2 p=nativePixel(dst,fullSize,uint2(w,h),phase);
  uint ns=1;
 #ifdef MULTI
  depthTex.GetDimensions(w,h,ns);
 #endif
- uint count=0;float4 base=0,native=0,lights=0;float visibility=0;float2 anchor=0,motion=0;
+ float nearest=0;
+ float2 anchor=0;
+ [loop]for(uint sampleIndex=0;sampleIndex<ns;sampleIndex++){
+   float z=SAMPLE(depthTex,p,sampleIndex);
+   nearest=max(nearest,z);
+   float2 m=SAMPLE(marker,p,sampleIndex);
+   if(visibleMarker(m,z,SAMPLE(markerDepth,p,sampleIndex)) && preferMarker(m,anchor))anchor=m;
+ }
+ if(!anchor.y){outputTex[dst]=uint4(asuint(nearest),0,0,0);surface[dst]=0;opaque[dst]=0;velocity[dst]=0;return;}
+ uint count=0;float4 base=0,native=0,lights=0;float visibility=0;float2 motion=0;
  [loop]for(uint i=0;i<ns;i++){
    float z=SAMPLE(depthTex,p,i);float2 m=SAMPLE(marker,p,i);
    // Compare hardware depths at the same MSAA sample. The interpolated
    // pixel-center depth in m.x is for placing the ray, not testing coverage.
-   if(m.y<1||m.x<=0||z<=0||abs(z-SAMPLE(markerDepth,p,i))>5./16777215.+z*.0001)continue;
-   if(count==0)anchor=m;else if(abs(anchor.x-m.x)>max(.000001,m.x*.005))continue;
+   if(!visibleMarker(m,z,SAMPLE(markerDepth,p,i))||!sameSurface(m,anchor))continue;
    float4 ref=SAMPLE(reference,p,i),lit=SAMPLE(original,p,i);
    visibility+=ref.y>.012?saturate((dot(lit.rgb,float3(.2126,.7152,.0722))-ref.x)/ref.y):1;
    base+=SAMPLE(albedo,p,i);native+=lit;lights+=SAMPLE(local,p,i);motion+=ref.zw;count++;
  }
- if(!count){outputTex[dst]=uint4(asuint(SAMPLE(depthTex,p,0)),0,0,0);surface[dst]=0;opaque[dst]=0;velocity[dst]=0;return;}
  base/=count;lights/=count;native/=count;
  outputTex[dst]=uint4(asuint(anchor.x),uint(anchor.y),pack(sqrt(saturate(base.rgb)))|(uint(round(lights.a*255))<<24),pack(log2(1+max(0,lights.rgb))*.2)|(uint(round(255*visibility/count))<<24));
  velocity[dst]=motion/count;surface[dst]=base;opaque[dst]=float4(native.rgb,count/(float)ns);
@@ -86,21 +94,12 @@ constexpr const char* compositeSource=R"(
 Texture2D<float4> scene:register(t0),rays:register(t1),surface:register(t2),opaque:register(t3);
 Texture2D<uint4> guides:register(t4);
 float4 vs(uint id:SV_VertexID):SV_Position{return float4(id==2?3:-1,id==1?3:-1,0,1);}
-float3 unpack(uint v){return float3(v&255,(v>>8)&255,(v>>16)&255)/255.;}
+cbuffer PixelPhase:register(b0){uint2 phase;uint2 fullSize;}
 float4 ps(float4 pos:SV_Position):SV_Target{
  uint w,h,fw,fh;guides.GetDimensions(w,h);scene.GetDimensions(fw,fh);
  int2 full=int2(pos.xy),p=((2*uint2(full)+1)*uint2(w,h))/(2*uint2(fw,fh));float4 hdr=scene.Load(int3(full,0)),old=opaque.Load(int3(p,0)),albedo=surface.Load(int3(p,0));
  uint4 guide=guides.Load(int3(p,0));if(!guide.y||old.a==0)return hdr;
- float3 diffuse=0,spec=0;float total=0;
- float2 n=float2((guide.y-1)&2047,(guide.y-1)>>11)/2047;float z=asfloat(guide.x);
- [unroll]for(int y=-2;y<=2;y++)[unroll]for(int x=-2;x<=2;x++){
-   int2 q=clamp(p+int2(x,y),int2(0,0),int2(w-1,h-1));uint4 g=guides.Load(int3(q,0));
-   if(!g.y||((g.z^guide.z)&0xff000000))continue;
-   float2 nq=float2((g.y-1)&2047,(g.y-1)>>11)/2047;
-   float weight=exp(-.17*(x*x+y*y)-150*abs(asfloat(g.x)-z)/max(z,.0001)-22*length(n-nq));
-   float4 r=rays.Load(int3(q,0));diffuse+=r.rgb*weight;spec+=(exp2(unpack(asuint(r.a))*5)-1)*weight;total+=weight;
- }
- float3 fresh=(albedo.rgb*diffuse+spec)/max(.0001,total);
+ float3 fresh=filteredLighting(guides,rays,p,uint2(w,h),fullSize,phase,guide,albedo.rgb,float3(.17,150,22));
  // A later native transparent draw changes the HDR pixel after the opaque
  // reference. Protect that pixel's native compositing at glass and smoke edges.
  float change=length(hdr.rgb-old.rgb)/(.06+length(old.rgb));
