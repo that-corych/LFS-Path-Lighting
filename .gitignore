@@ -1,0 +1,5 @@
+/build/
+/deps/
+/dist/
+/.vs/
+*.user
